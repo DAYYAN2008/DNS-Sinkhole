@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local configuration / secrets
+.env
+
+# SQLite data (keep the folder placeholder)
+data/*.db
+data/*.db-*
+
+# Frontend
+frontend/node_modules/
+frontend/dist/

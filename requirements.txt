@@ -1,0 +1,12 @@
+# SINKMESH backend baseline (Spec Section 15.2).
+# Pin exact versions before the final submission (see Section 15.2 note).
+fastapi
+uvicorn[standard]
+dnspython[idna]
+httpx
+SQLAlchemy>=2.0
+aiosqlite
+pydantic-settings
+python-dotenv
+pytest
+pytest-asyncio
