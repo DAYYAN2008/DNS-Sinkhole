@@ -108,7 +108,7 @@ async def test_health_ok(monkeypatch, test_settings):
     assert body["status"] == "ok"
     assert body["upstream"]["status"] == "ok"
     assert body["upstream"]["latency_ms"] >= 0
-    assert body["database"]["status"] == "not_initialized"
+    assert body["database"]["status"] == "ok"
     assert body["cache"]["status"] == "not_initialized"
 
 

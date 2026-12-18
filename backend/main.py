@@ -1,4 +1,4 @@
-"""SINKMESH FastAPI entrypoint (Phase 1: health endpoint only).
+"""SINKMESH FastAPI entrypoint (Phase 2: health + DoH route).
 
 Run on loopback only:
     uvicorn backend.main:app --host 127.0.0.1 --port 8000
@@ -9,13 +9,38 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import logging
+import re
+
 from fastapi import FastAPI, Request
+from sqlalchemy import text
 
 from backend.config import get_settings
+from backend.api import doh
+from backend.database.init_db import init_db
+from backend.database.session import create_engine_and_sessionmaker
 from backend.dns_engine.upstream import UpstreamDoHClient
+from backend.security.authentication import ClientAuthService
+from backend.security.rate_limiter import RateLimiter
 
 SERVICE_NAME = "sinkmesh"
 SERVICE_VERSION = "0.1.0"
+
+_TOKEN_PATH = re.compile(r"/doh/[^/\s?]+/")
+
+
+class _RedactDoHToken(logging.Filter):
+    """Keep client tokens out of access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _TOKEN_PATH.sub("/doh/<redacted>/", a) if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactDoHToken())
 
 
 @asynccontextmanager
@@ -23,31 +48,47 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     app.state.settings = settings
     app.state.upstream = UpstreamDoHClient(settings)
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.DATABASE_URL)
+    app.state.engine = engine
+    app.state.sessionmaker = sessionmaker
+    app.state.auth = ClientAuthService()
+    app.state.rate_limiter = RateLimiter(settings.CLIENT_RATE_LIMIT_RPS, settings.CLIENT_RATE_LIMIT_BURST)
+    app.state.storage_degraded = False
     try:
+        await init_db(engine)
         yield
     finally:
         await app.state.upstream.close()
+        await engine.dispose()
 
 
 def create_app() -> FastAPI:
     application = FastAPI(title="SINKMESH", version=SERVICE_VERSION, lifespan=lifespan)
+    application.include_router(doh.router)
 
     @application.get("/api/v1/health")
     async def health(request: Request) -> dict:
         upstream: UpstreamDoHClient = request.app.state.upstream
         ok, latency_ms, error = await upstream.check_health()
         upstream_status = "ok" if ok else "degraded"
+        try:
+            async with request.app.state.sessionmaker() as session:
+                await session.execute(text("SELECT 1"))
+            db_status = "degraded" if request.app.state.storage_degraded else "ok"
+        except Exception:  # noqa: BLE001
+            db_status = "degraded"
+        overall = "ok" if ok and db_status == "ok" else "degraded"
         return {
             "service": SERVICE_NAME,
             "version": SERVICE_VERSION,
-            "status": upstream_status,
+            "status": overall,
             "environment": request.app.state.settings.APP_ENV,
             "upstream": {
                 "status": upstream_status,
                 "latency_ms": latency_ms,
                 "error": error,
             },
-            "database": {"status": "not_initialized"},
+            "database": {"status": db_status},
             "cache": {"status": "not_initialized"},
         }
 

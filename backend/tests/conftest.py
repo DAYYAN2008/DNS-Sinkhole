@@ -13,6 +13,7 @@ def test_settings() -> Settings:
     return Settings(
         _env_file=None,
         APP_ENV="test",
+        DATABASE_URL="sqlite+aiosqlite:///:memory:",
         UPSTREAM_DOH_URL="https://upstream.example.test/dns-query",
         UPSTREAM_TIMEOUT_SECONDS=0.5,
         MAX_UPSTREAM_RESPONSE_BYTES=16384,
