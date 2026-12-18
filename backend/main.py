@@ -13,11 +13,22 @@ import logging
 import re
 
 from fastapi import FastAPI, Request
-from sqlalchemy import text
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy import select, text
 
 from backend.config import get_settings
-from backend.api import doh
+from backend.api import (
+    admin_auth,
+    admin_clients,
+    admin_policies,
+    analytics,
+    doh,
+    events,
+    simulations,
+)
+from backend.api.errors import APIError, api_error_handler, validation_error_handler
 from backend.database.init_db import init_db
+from backend.database.models import SystemSetting
 from backend.database.session import create_engine_and_sessionmaker
 from backend.dns_engine.cache import DNSCache
 from backend.dns_engine.cname_inspector import CNAMEInspector
@@ -50,20 +61,33 @@ logging.getLogger("uvicorn.access").addFilter(_RedactDoHToken())
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings = get_settings()
+    settings = get_settings().model_copy()
     app.state.settings = settings
     app.state.upstream = UpstreamDoHClient(settings)
     engine, sessionmaker = create_engine_and_sessionmaker(settings.DATABASE_URL)
     app.state.engine = engine
     app.state.sessionmaker = sessionmaker
     app.state.auth = ClientAuthService()
-    app.state.rate_limiter = RateLimiter(settings.CLIENT_RATE_LIMIT_RPS, settings.CLIENT_RATE_LIMIT_BURST)
     app.state.storage_degraded = False
     try:
         await init_db(engine)
         policy_engine = PolicyEngine()
         async with sessionmaker() as session:
             await policy_engine.load_active_from_db(session)
+            overrides = {
+                row.key: row.value
+                for row in (await session.execute(select(SystemSetting))).scalars().all()
+            }
+        if "event_retention_days" in overrides:
+            settings.EVENT_RETENTION_DAYS = int(overrides["event_retention_days"])
+        if "anomaly_min_events" in overrides:
+            settings.ANOMALY_MIN_EVENTS = int(overrides["anomaly_min_events"])
+        if "client_rate_limit_rps" in overrides:
+            settings.CLIENT_RATE_LIMIT_RPS = float(overrides["client_rate_limit_rps"])
+        if "client_rate_limit_burst" in overrides:
+            settings.CLIENT_RATE_LIMIT_BURST = int(overrides["client_rate_limit_burst"])
+
+        app.state.rate_limiter = RateLimiter(settings.CLIENT_RATE_LIMIT_RPS, settings.CLIENT_RATE_LIMIT_BURST)
         app.state.policy_engine = policy_engine
         app.state.cache = DNSCache(settings.CACHE_MAX_ENTRIES, settings.CACHE_MIN_TTL_SECONDS,
                                    settings.CACHE_MAX_TTL_SECONDS)
@@ -84,7 +108,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     application = FastAPI(title="SINKMESH", version=SERVICE_VERSION, lifespan=lifespan)
+    application.add_exception_handler(APIError, api_error_handler)
+    application.add_exception_handler(RequestValidationError, validation_error_handler)
     application.include_router(doh.router)
+    application.include_router(admin_auth.router)
+    application.include_router(admin_clients.router)
+    application.include_router(admin_policies.router)
+    application.include_router(events.router)
+    application.include_router(analytics.router)
+    application.include_router(simulations.router)
 
     @application.get("/api/v1/health")
     async def health(request: Request) -> dict:

@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # --- Retention / admin ---------------------------------------------------
     EVENT_RETENTION_DAYS: int = Field(default=7, ge=1)
     ADMIN_TAILSCALE_USERS: str = "admin@example.invalid"
+    PUBLIC_BASE_URL: str | None = None
+    LOCAL_ADMIN_TOKEN: str | None = None
 
     @property
     def admin_users(self) -> list[str]:
