@@ -19,7 +19,11 @@ from backend.config import get_settings
 from backend.api import doh
 from backend.database.init_db import init_db
 from backend.database.session import create_engine_and_sessionmaker
+from backend.dns_engine.cache import DNSCache
+from backend.dns_engine.cname_inspector import CNAMEInspector
+from backend.dns_engine.resolver import DNSResolver
 from backend.dns_engine.upstream import UpstreamDoHClient
+from backend.security.policy_engine import PolicyEngine
 from backend.security.authentication import ClientAuthService
 from backend.security.rate_limiter import RateLimiter
 
@@ -56,6 +60,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.storage_degraded = False
     try:
         await init_db(engine)
+        policy_engine = PolicyEngine()
+        async with sessionmaker() as session:
+            await policy_engine.load_active_from_db(session)
+        app.state.policy_engine = policy_engine
+        app.state.cache = DNSCache(settings.CACHE_MAX_ENTRIES, settings.CACHE_MIN_TTL_SECONDS,
+                                   settings.CACHE_MAX_TTL_SECONDS)
+        app.state.resolver = DNSResolver(
+            policy_engine, app.state.cache, app.state.upstream, CNAMEInspector(), sessionmaker,
+            settings, lambda degraded: setattr(app.state, "storage_degraded", degraded),
+        )
         yield
     finally:
         await app.state.upstream.close()
@@ -89,7 +103,7 @@ def create_app() -> FastAPI:
                 "error": error,
             },
             "database": {"status": db_status},
-            "cache": {"status": "not_initialized"},
+            "cache": {"status": "ok", **request.app.state.cache.stats()},
         }
 
     return application

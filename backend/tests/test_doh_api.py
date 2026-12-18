@@ -66,7 +66,7 @@ async def test_post_roundtrip_persists_event_and_last_seen(env):
     assert res.headers["cache-control"] == "no-store"
     assert dns.message.from_wire(res.content).id == make_query().id
     (ev,) = await _events(env)
-    assert (ev.decision, ev.reason_code, ev.rcode) == ("ALLOW", "UPSTREAM_FORWARDED", "NOERROR")
+    assert (ev.decision, ev.reason_code, ev.rcode) == ("ALLOW", "DEFAULT_ALLOW", "NOERROR")
     assert ev.qname.rstrip(".") == "www.example.test" and ev.qtype == "A"
     assert ev.cache_hit is False and ev.upstream_latency_ms is not None and ev.total_latency_ms > 0
     async with env["app"].state.sessionmaker() as s:
@@ -172,4 +172,4 @@ async def test_db_write_failure_still_answers_and_health_degraded(env):
 @pytest.mark.asyncio
 async def test_health_reports_database_ok(env):
     body = (await env["http"].get("/api/v1/health")).json()
-    assert body["database"]["status"] == "ok" and body["cache"]["status"] == "not_initialized"
+    assert body["database"]["status"] == "ok" and body["cache"]["status"] == "ok"
