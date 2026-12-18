@@ -23,6 +23,7 @@ from backend.dns_engine.cache import DNSCache
 from backend.dns_engine.cname_inspector import CNAMEInspector
 from backend.dns_engine.resolver import DNSResolver
 from backend.dns_engine.upstream import UpstreamDoHClient
+from backend.intelligence.alerts import AnomalyDetector
 from backend.security.policy_engine import PolicyEngine
 from backend.security.authentication import ClientAuthService
 from backend.security.rate_limiter import RateLimiter
@@ -66,9 +67,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.policy_engine = policy_engine
         app.state.cache = DNSCache(settings.CACHE_MAX_ENTRIES, settings.CACHE_MIN_TTL_SECONDS,
                                    settings.CACHE_MAX_TTL_SECONDS)
+        app.state.anomaly_detector = AnomalyDetector(
+            window_seconds=settings.ANOMALY_WINDOW_SECONDS,
+            min_events=settings.ANOMALY_MIN_EVENTS,
+        )
         app.state.resolver = DNSResolver(
             policy_engine, app.state.cache, app.state.upstream, CNAMEInspector(), sessionmaker,
             settings, lambda degraded: setattr(app.state, "storage_degraded", degraded),
+            anomaly_detector=app.state.anomaly_detector,
         )
         yield
     finally:
