@@ -45,7 +45,8 @@ class DNSResolver:
 
     async def _record(self, client: Client, parsed: ParsedDNSQuery, started: float, *, decision: str,
                       reason_code: str, rcode: str, policy_version_id: int | None = None,
-                      matched_rule_id: str | None = None, cache_hit: bool = False,
+                      matched_rule_id: str | None = None, shadow_decision: str | None = None,
+                      shadow_policy_version_id: int | None = None, cache_hit: bool = False,
                       upstream_latency_ms: float | None = None, touch: bool = False) -> None:
         """Persist a QueryEvent; never raises (storage failure => degraded flag)."""
         try:
@@ -54,7 +55,8 @@ class DNSResolver:
                     client_id=client.id, qname=parsed.qname, qtype=parsed.qtype_text,
                     qclass=parsed.qclass_text, rcode=rcode, decision=decision,
                     reason_code=reason_code, matched_rule_id=matched_rule_id,
-                    policy_version_id=policy_version_id, cache_hit=cache_hit,
+                    policy_version_id=policy_version_id, shadow_decision=shadow_decision,
+                    shadow_policy_version_id=shadow_policy_version_id, cache_hit=cache_hit,
                     upstream_latency_ms=upstream_latency_ms,
                     total_latency_ms=(time.perf_counter() - started) * 1000.0,
                 ))
@@ -102,13 +104,27 @@ class DNSResolver:
         started = time.perf_counter()
         profile = client.profile
 
+        # Passive shadow evaluation (never affects live response, cache, or upstream).
+        shadow_action: str | None = None
+        shadow_version_id: int | None = None
+        evaluate_shadow = getattr(self.policy_engine, "evaluate_shadow", None)
+        if evaluate_shadow is not None:
+            try:
+                shadow_res = evaluate_shadow(parsed.name, client.id, profile)
+                if shadow_res is not None:
+                    shadow_action = shadow_res.action
+                    shadow_version_id = shadow_res.policy_version_id
+            except Exception as exc:  # noqa: BLE001
+                logger.error("shadow policy evaluation failed: %s", type(exc).__name__)
+
         # 1. Policy first, before any cache access.
         decision = self.policy_engine.evaluate(parsed.name, client.id, profile)
         if decision.action == BLOCK:
             wire = build_sinkhole_response(parsed, self.settings.SINKHOLE_TTL_SECONDS).to_wire()
             await self._record(client, parsed, started, decision="BLOCK", reason_code=decision.reason_code,
                                rcode="NOERROR", policy_version_id=decision.policy_version_id,
-                               matched_rule_id=decision.matched_rule_id, touch=True)
+                               matched_rule_id=decision.matched_rule_id, shadow_decision=shadow_action,
+                               shadow_policy_version_id=shadow_version_id, touch=True)
             await self._observe_anomaly(client, parsed, rcode="NOERROR", decision="BLOCK")
             return wire
 
@@ -126,7 +142,8 @@ class DNSResolver:
                 response, resp_wire, upstream_ms = await self.upstream.forward(raw_wire)
             except (UpstreamTimeoutError, UpstreamFailureError, UpstreamInvalidResponseError) as err:
                 await self._record(client, parsed, started, decision="ERROR", reason_code=err.reason_code,
-                                   rcode="SERVFAIL", policy_version_id=decision.policy_version_id)
+                                   rcode="SERVFAIL", policy_version_id=decision.policy_version_id,
+                                   shadow_decision=shadow_action, shadow_policy_version_id=shadow_version_id)
                 await self._observe_anomaly(client, parsed, rcode="SERVFAIL", decision="ERROR")
                 return build_servfail_response(parsed).to_wire()
 
@@ -135,6 +152,7 @@ class DNSResolver:
         if result.status == "invalid":
             await self._record(client, parsed, started, decision="ERROR", reason_code="CNAME_CHAIN_INVALID",
                                rcode="SERVFAIL", policy_version_id=decision.policy_version_id,
+                               shadow_decision=shadow_action, shadow_policy_version_id=shadow_version_id,
                                cache_hit=cache_hit, upstream_latency_ms=upstream_ms)
             await self._observe_anomaly(client, parsed, rcode="SERVFAIL", decision="ERROR")
             return build_servfail_response(parsed).to_wire()
@@ -142,7 +160,8 @@ class DNSResolver:
             wire = build_sinkhole_response(parsed, self.settings.SINKHOLE_TTL_SECONDS).to_wire()
             await self._record(client, parsed, started, decision="BLOCK", reason_code="CNAME_TARGET_BLOCKED",
                                rcode="NOERROR", policy_version_id=result.decision.policy_version_id,
-                               matched_rule_id=result.decision.matched_rule_id, cache_hit=cache_hit,
+                               matched_rule_id=result.decision.matched_rule_id, shadow_decision=shadow_action,
+                               shadow_policy_version_id=shadow_version_id, cache_hit=cache_hit,
                                upstream_latency_ms=upstream_ms, touch=True)
             await self._observe_anomaly(client, parsed, rcode="NOERROR", decision="BLOCK")
             return wire
@@ -157,7 +176,8 @@ class DNSResolver:
         await self._record(client, parsed, started, decision="ALLOW", reason_code=decision.reason_code,
                            rcode=rcode_text,
                            policy_version_id=decision.policy_version_id,
-                           matched_rule_id=decision.matched_rule_id, cache_hit=cache_hit,
+                           matched_rule_id=decision.matched_rule_id, shadow_decision=shadow_action,
+                           shadow_policy_version_id=shadow_version_id, cache_hit=cache_hit,
                            upstream_latency_ms=upstream_ms, touch=True)
         await self._observe_anomaly(client, parsed, rcode=rcode_text, decision="ALLOW")
         return resp_wire
