@@ -10,10 +10,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import logging
+from pathlib import Path
 import re
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, text
 
 from backend.config import get_settings
@@ -106,7 +109,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
-def create_app() -> FastAPI:
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def get_frontend_dist_dir() -> Path:
+    """Return path to the compiled frontend SPA bundle directory."""
+    return _REPO_ROOT / "frontend" / "dist"
+
+
+def create_app(frontend_dist_dir: Path | None = None) -> FastAPI:
     application = FastAPI(title="SINKMESH", version=SERVICE_VERSION, lifespan=lifespan)
     application.add_exception_handler(APIError, api_error_handler)
     application.add_exception_handler(RequestValidationError, validation_error_handler)
@@ -143,6 +154,47 @@ def create_app() -> FastAPI:
             "database": {"status": db_status},
             "cache": {"status": "ok", **request.app.state.cache.stats()},
         }
+
+    dist_root = frontend_dist_dir if frontend_dist_dir is not None else get_frontend_dist_dir()
+    dist_dir = dist_root.resolve()
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
+        assets_dir = dist_dir / "assets"
+        application.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_dir), check_dir=False),
+            name="frontend-assets",
+        )
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> Response:
+            cleaned = full_path.lstrip("/")
+            if (
+                cleaned == "api"
+                or cleaned.startswith("api/")
+                or cleaned == "doh"
+                or cleaned.startswith("doh/")
+            ):
+                if cleaned == "api/v1" or cleaned.startswith("api/v1/"):
+                    raise APIError(404, "NOT_FOUND", "Endpoint not found")
+                raise HTTPException(status_code=404, detail="Not Found")
+
+            if "\\" in full_path:
+                raise HTTPException(status_code=404, detail="Not Found")
+
+            if cleaned:
+                try:
+                    candidate = (dist_dir / cleaned).resolve()
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(status_code=404, detail="Not Found") from exc
+
+                if not candidate.is_relative_to(dist_dir):
+                    raise HTTPException(status_code=404, detail="Not Found")
+
+                if candidate != dist_dir and candidate.is_file():
+                    return FileResponse(candidate)
+
+            return FileResponse(index_file)
 
     return application
 
