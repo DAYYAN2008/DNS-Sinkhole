@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Filter, ShieldPlus } from "lucide-react";
-import { api, errorMessage, type Client, type EventsQuery, type QueryEvent } from "../services/api";
+import { api, errorMessage, type Client, type EventsQuery, type PolicyRule, type PolicyVersion, type QueryEvent } from "../services/api";
 import { Badge, Button, Card, Drawer, Empty, ErrorBanner, KV, Modal, PageHeader, PollControl, Spinner } from "../components/ui";
 import { ExceptionForm } from "../components/ExceptionForm";
 import { fmtMs, fmtTime, fmtUtc } from "../lib/format";
@@ -18,8 +18,74 @@ interface Filters {
   rcode: string;
 }
 
+function normalizeLabels(domain: string): string[] {
+  return domain.trim().toLowerCase().replace(/\.+$/, "").split(".").filter(Boolean);
+}
+
+function domainMatches(qLabels: string[], rLabels: string[], matchType: string): boolean {
+  if (rLabels.length === 0) return false;
+  if (matchType === "exact") {
+    return qLabels.length === rLabels.length && qLabels.every((l, i) => l === rLabels[i]);
+  }
+  if (matchType === "suffix") {
+    if (qLabels.length < rLabels.length) return false;
+    const offset = qLabels.length - rLabels.length;
+    return rLabels.every((l, i) => qLabels[offset + i] === l);
+  }
+  return false;
+}
+
+function evaluateActivePolicy(
+  activePolicy: PolicyVersion | null,
+  qname: string,
+  clientId: string | null,
+  profile: string,
+): "ALLOW" | "BLOCK" | null {
+  if (!activePolicy) return null;
+  const qLabels = normalizeLabels(qname);
+  const now = Date.now();
+  let best: PolicyRule | null = null;
+  let bestKey: [number, number, number, number, number] | null = null;
+
+  for (const rule of activePolicy.rules) {
+    if (!rule.enabled) continue;
+    if (rule.expires_at && new Date(rule.expires_at).getTime() <= now) continue;
+    if (rule.client_id !== null && rule.client_id !== clientId) continue;
+    const action = rule.action.toLowerCase();
+    if (profile === "observe" && action === "block" && rule.client_id === null && rule.category !== "custom") continue;
+    if (profile !== "strict" && profile !== "quarantined" && profile !== "observe" && rule.category === "strict") continue;
+    if (profile === "observe" && rule.category === "strict") continue;
+
+    const rLabels = normalizeLabels(rule.domain);
+    if (!domainMatches(qLabels, rLabels, rule.match_type)) continue;
+
+    const key: [number, number, number, number, number] = [
+      rLabels.length,
+      rule.match_type === "exact" ? 1 : 0,
+      rule.client_id !== null ? 1 : 0,
+      rule.priority,
+      action === "block" ? 1 : 0,
+    ];
+    if (
+      bestKey === null ||
+      key.some((v, idx) => {
+        for (let j = 0; j < idx; j++) if (key[j] !== bestKey![j]) return false;
+        return v > bestKey![idx];
+      })
+    ) {
+      best = rule;
+      bestKey = key;
+    }
+  }
+
+  if (best) return best.action.toLowerCase() === "block" ? "BLOCK" : "ALLOW";
+  if (profile === "quarantined") return "BLOCK";
+  return "ALLOW";
+}
+
 export default function LiveTrafficPage() {
   const [clients, setClients] = useState<Client[]>([]);
+  const [activePolicy, setActivePolicy] = useState<PolicyVersion | null>(null);
   const [filters, setFilters] = useState<Filters>({ client_id: "", qname: "", action: "", rcode: "" });
   const [qnameInput, setQnameInput] = useState("");
   const [events, setEvents] = useState<QueryEvent[]>([]);
@@ -36,7 +102,16 @@ export default function LiveTrafficPage() {
   const genRef = useRef(0);
 
   useEffect(() => {
-    api.clients().then((r) => setClients(r.items)).catch(() => undefined);
+    const loadMeta = () => {
+      api.clients().then((r) => setClients(r.items)).catch(() => undefined);
+      api
+        .policyVersions()
+        .then((r) => setActivePolicy(r.items.find((v) => v.is_active) ?? null))
+        .catch(() => undefined);
+    };
+    loadMeta();
+    const id = window.setInterval(loadMeta, 5000);
+    return () => window.clearInterval(id);
   }, []);
 
   // Debounce domain search.
@@ -130,6 +205,7 @@ export default function LiveTrafficPage() {
   };
 
   const set = (k: keyof Filters) => (v: string) => setFilters((f) => ({ ...f, [k]: v }));
+  const clientProfileById = new Map(clients.map((c) => [c.id, c.profile]));
 
   return (
     <>
@@ -186,14 +262,22 @@ export default function LiveTrafficPage() {
                   <th className="th">Client</th>
                   <th className="th">QNAME</th>
                   <th className="th">Type</th>
-                  <th className="th">Decision</th>
+                  <th className="th">Decision (Logged)</th>
+                  <th className="th">Current Policy</th>
                   <th className="th">RCODE</th>
                   <th className="th">Reason</th>
                   <th className="th text-right">Latency</th>
                 </tr>
               </thead>
               <tbody>
-                {events.map((ev) => (
+                {events.map((ev) => {
+                  const currentDecision = evaluateActivePolicy(
+                    activePolicy,
+                    ev.qname,
+                    ev.client_id,
+                    ev.client_id ? (clientProfileById.get(ev.client_id) ?? "balanced") : "balanced",
+                  );
+                  return (
                   <tr
                     key={ev.id}
                     onClick={() => setSelected(ev)}
@@ -204,6 +288,7 @@ export default function LiveTrafficPage() {
                     <td className="td max-w-[18rem] truncate font-mono text-xs text-slate-100" title={ev.qname}>{ev.qname}</td>
                     <td className="td font-mono text-xs text-slate-400">{ev.qtype}</td>
                     <td className="td"><Badge value={ev.decision} /></td>
+                    <td className="td">{currentDecision ? <Badge value={currentDecision} /> : <span className="text-xs text-slate-500">—</span>}</td>
                     <td className="td font-mono text-xs text-slate-400">{ev.rcode}</td>
                     <td className="td font-mono text-xs text-slate-500">{ev.reason_code}</td>
                     <td className="td whitespace-nowrap text-right font-mono text-xs tabular-nums text-slate-400">
@@ -211,7 +296,8 @@ export default function LiveTrafficPage() {
                       {ev.cache_hit && <span className="ml-1 text-sky-400">●</span>}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

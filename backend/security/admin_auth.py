@@ -84,13 +84,19 @@ def _verify_csrf(request: Request, expected_csrf: str) -> bool:
     if presented_csrf is not None:
         return hmac.compare_digest(presented_csrf.strip(), expected_csrf)
 
-    expected = _expected_origin(request)
+    allowed_origins = {_expected_origin(request)}
+    peer = request.client.host if request.client else ""
+    if peer in ("127.0.0.1", "::1") and not request.headers.get("x-forwarded-host"):
+        local_host = (request.headers.get("host") or request.url.netloc).split(",")[0].strip().lower()
+        if local_host:
+            allowed_origins.add(f"{request.url.scheme.lower()}://{local_host}")
+
     origin = request.headers.get("origin")
     if origin:
-        return _is_same_origin(origin, expected)
+        return any(_is_same_origin(origin, exp) for exp in allowed_origins)
     referer = request.headers.get("referer")
     if referer:
-        return _is_same_origin(referer, expected)
+        return any(_is_same_origin(referer, exp) for exp in allowed_origins)
     return False
 
 

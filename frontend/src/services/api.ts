@@ -434,6 +434,10 @@ export const api = {
     request<PolicyVersion>("POST", "/api/v1/policies/versions", { body: p }),
   activatePolicyVersion: (id: number) =>
     request<ActivateVersionResponse>("POST", `/api/v1/policies/versions/${id}/activate`),
+  updatePolicyRule: (ruleId: string, patch: { action?: "block" | "allow"; enabled?: boolean }) =>
+    request<PolicyRule>("PATCH", `/api/v1/policies/rules/${encodeURIComponent(ruleId)}`, { body: patch }),
+  deletePolicyRule: (ruleId: string) =>
+    request<{ deleted: boolean; id: string }>("DELETE", `/api/v1/policies/rules/${encodeURIComponent(ruleId)}`),
   createException: (p: CreateExceptionPayload) =>
     request<CreateExceptionResponse>("POST", "/api/v1/policies/exceptions", { body: p }),
   shadowStart: (candidate_policy_version: number) =>

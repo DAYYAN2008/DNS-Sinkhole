@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.api.errors import APIError
 from backend.database.models import Client, PolicyRule, PolicyVersion, SystemSetting, utc_now
@@ -58,6 +58,11 @@ class CreateExceptionRequest(BaseModel):
 
 class ShadowStartRequest(BaseModel):
     candidate_policy_version: int
+
+
+class UpdatePolicyRuleRequest(BaseModel):
+    action: str | None = None
+    enabled: bool | None = None
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -218,6 +223,62 @@ async def create_version(
     shadow_snap = request.app.state.policy_engine.shadow_snapshot
     shadow_vid = shadow_snap.version_id if shadow_snap is not None else None
     return _serialize_version(version, list(created_rules), shadow_version_id=shadow_vid)
+
+
+@router.patch("/rules/{rule_id}")
+async def update_active_rule(
+    rule_id: str,
+    body: UpdatePolicyRuleRequest,
+    request: Request,
+    admin: AdminIdentity = Depends(require_admin),
+) -> dict[str, Any]:
+    async with request.app.state.sessionmaker() as session:
+        rule = await session.get(PolicyRule, rule_id)
+        if rule is None:
+            raise APIError(404, "RULE_NOT_FOUND", f"Rule {rule_id} not found")
+        version = await session.get(PolicyVersion, rule.version_id)
+        if version is None or not version.is_active:
+            raise APIError(409, "POLICY_VERSION_NOT_ACTIVE", "Only rules on the active policy version can be modified in-place")
+
+        changes: dict[str, Any] = {}
+        if body.action is not None:
+            act = body.action.strip().lower()
+            if act not in ("block", "allow"):
+                raise APIError(400, "INVALID_RULE", "action must be 'block' or 'allow'")
+            rule.action = act
+            changes["action"] = act
+        if body.enabled is not None:
+            rule.enabled = body.enabled
+            changes["enabled"] = body.enabled
+
+        await session.commit()
+        await session.refresh(rule)
+        await request.app.state.policy_engine.load_active_from_db(session)
+
+    log_admin_action(admin.identity, "policy.update_rule", rule_id, changes)
+    return _serialize_rule(rule)
+
+
+@router.delete("/rules/{rule_id}")
+async def delete_active_rule(
+    rule_id: str,
+    request: Request,
+    admin: AdminIdentity = Depends(require_admin),
+) -> dict[str, Any]:
+    async with request.app.state.sessionmaker() as session:
+        rule = await session.get(PolicyRule, rule_id)
+        if rule is None:
+            raise APIError(404, "RULE_NOT_FOUND", f"Rule {rule_id} not found")
+        version = await session.get(PolicyVersion, rule.version_id)
+        if version is None or not version.is_active:
+            raise APIError(409, "POLICY_VERSION_NOT_ACTIVE", "Only rules on the active policy version can be deleted in-place")
+
+        await session.execute(delete(PolicyRule).where(PolicyRule.id == rule_id))
+        await session.commit()
+        await request.app.state.policy_engine.load_active_from_db(session)
+
+    log_admin_action(admin.identity, "policy.delete_rule", rule_id, {"version_id": version.id})
+    return {"deleted": True, "id": rule_id}
 
 
 @router.post("/versions/{version_id}/activate")

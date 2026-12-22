@@ -9,6 +9,7 @@ import OverviewPage from "./pages/OverviewPage";
 import LiveTrafficPage from "./pages/LiveTrafficPage";
 import DevicesPage from "./pages/DevicesPage";
 import PoliciesPage from "./pages/PoliciesPage";
+import ProfilesPage from "./pages/ProfilesPage";
 import AlertsPage from "./pages/AlertsPage";
 import PolicyLabPage from "./pages/PolicyLabPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -68,6 +69,7 @@ export default function App() {
     case "traffic": page = <LiveTrafficPage />; break;
     case "devices": page = <DevicesPage />; break;
     case "policies": page = <PoliciesPage />; break;
+    case "profiles": page = <ProfilesPage />; break;
     case "alerts": page = <AlertsPage />; break;
     case "lab": page = <PolicyLabPage />; break;
     case "settings": page = <SettingsPage />; break;

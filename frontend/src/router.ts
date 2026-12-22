@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Activity, Bell, FlaskConical, LayoutDashboard, MonitorSmartphone, Settings, ShieldCheck, type LucideIcon } from "lucide-react";
+import { Activity, Bell, BookOpen, FlaskConical, LayoutDashboard, MonitorSmartphone, Settings, ShieldCheck, type LucideIcon } from "lucide-react";
 
 export interface RouteDef {
   key: string;
@@ -13,6 +13,7 @@ export const ROUTES: RouteDef[] = [
   { key: "traffic", path: "/traffic", label: "Live Traffic", icon: Activity },
   { key: "devices", path: "/devices", label: "Devices", icon: MonitorSmartphone },
   { key: "policies", path: "/policies", label: "Policies", icon: ShieldCheck },
+  { key: "profiles", path: "/profiles", label: "Profiles Guide", icon: BookOpen },
   { key: "alerts", path: "/alerts", label: "Threat Intelligence", icon: Bell },
   { key: "lab", path: "/lab", label: "Policy Laboratory", icon: FlaskConical },
   { key: "settings", path: "/settings", label: "Settings", icon: Settings },
