@@ -89,6 +89,8 @@ Open `http://127.0.0.1:8000` locally and sign in with your `LOCAL_ADMIN_TOKEN` (
 
 ## Tailscale Serve Private Cutover & Browser DoH Setup
 
+We use **Tailscale** (with **MagicDNS**, **HTTPS Certificates**, and **Tailscale Serve**) to connect devices privately over an encrypted mesh network. All participating devices must be signed into the **same Tailscale account (or joined to the same single tailnet)** so they can discover and reach each other by their `*.ts.net` names.
+
 ### Expose Privately on Your Tailnet
 
 Publish loopback port `8000` over automatic tailnet HTTPS using **Tailscale Serve**:
